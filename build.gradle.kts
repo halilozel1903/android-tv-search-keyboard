@@ -1,4 +1,6 @@
+import org.gradle.jvm.toolchain.JavaLanguageVersion
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 
 plugins {
     alias(libs.plugins.android.application) apply false
@@ -16,7 +18,8 @@ android {
         minSdk = 23
         consumerProguardFiles("consumer-rules.pro")
         aarMetadata {
-            minCompileSdk = 23
+            // Required by tv-material and Compose.
+            minCompileSdk = 35
         }
     }
 
@@ -29,6 +32,10 @@ android {
         compose = true
     }
 
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
+
     publishing {
         singleVariant("release") {
             withSourcesJar()
@@ -38,19 +45,36 @@ android {
 
 kotlin {
     explicitApi()
+    // Newer Kotlin metadata floods apps on AGP 8.x with D8 warnings. Stay on the language level
+    // and standard library that tv-material uses.
+    coreLibrariesVersion = libs.versions.kotlinMinimum.get()
     compilerOptions {
+        languageVersion.set(KotlinVersion.KOTLIN_2_1)
+        apiVersion.set(KotlinVersion.KOTLIN_2_1)
         jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
+// Robolectric trails new JDKs, so the tests run on 17 whatever java started Gradle.
+tasks.withType<Test>().configureEach {
+    javaLauncher.set(javaToolchains.launcherFor {
+        languageVersion.set(JavaLanguageVersion.of(17))
+    })
+}
+
 dependencies {
-    implementation(platform(libs.compose.bom))
-    // Modifier, Color, and Shape appear in the public API, so consumers need these on their classpath.
-    api(libs.compose.ui)
-    api(libs.compose.foundation)
+    // Modifier, Color, and Shape appear in the public API, so consumers need these on their
+    // classpath. Declare plain versions, not a BOM: versions from an implementation(platform())
+    // are missing from the published API, and apps without their own BOM then fail to resolve it.
+    api(libs.library.compose.ui)
+    api(libs.library.compose.foundation)
     implementation(libs.tv.material)
-    implementation(libs.tv.foundation)
+    debugImplementation(libs.library.compose.ui.test.manifest)
     testImplementation(libs.junit)
+    testImplementation(libs.androidx.test.ext)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.activity.compose)
+    testImplementation(libs.library.compose.ui.test)
 }
 
 afterEvaluate {

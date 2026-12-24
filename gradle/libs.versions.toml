@@ -1,21 +1,31 @@
 [versions]
 agp = "9.4.1"
 kotlin = "2.2.10"
+# Standard library the library is published against. Keep it in step with tv-material.
+kotlinMinimum = "2.1.20"
+# Oldest Compose that tv-material accepts. It becomes the minimum for every app that uses the
+# library, so raise it only when the library needs a newer API.
+compose = "1.10.3"
+# Used by the sample only. Newer BOMs need compileSdk 37.1 and minSdk 24.
 composeBom = "2026.09.00"
 tvMaterial = "1.1.0"
-tvFoundation = "1.0.0"
-activityCompose = "1.13.0"
+activityCompose = "1.13.1"
 junit = "4.13.2"
-roborazzi = "1.75.0"
-robolectric = "4.15.1"
-androidxTestExt = "1.2.1"
+roborazzi = "1.83.0"
+robolectric = "4.18.1"
+androidxTestExt = "1.3.0"
 
 [libraries]
+# Published dependencies of the library, pinned to the minimum.
+library-compose-ui = { group = "androidx.compose.ui", name = "ui", version.ref = "compose" }
+library-compose-foundation = { group = "androidx.compose.foundation", name = "foundation", version.ref = "compose" }
+library-compose-ui-test = { group = "androidx.compose.ui", name = "ui-test-junit4", version.ref = "compose" }
+library-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest", version.ref = "compose" }
+# Versions come from the BOM.
 compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
 compose-ui = { group = "androidx.compose.ui", name = "ui" }
 compose-foundation = { group = "androidx.compose.foundation", name = "foundation" }
 tv-material = { group = "androidx.tv", name = "tv-material", version.ref = "tvMaterial" }
-tv-foundation = { group = "androidx.tv", name = "tv-foundation", version.ref = "tvFoundation" }
 activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }

@@ -8,6 +8,11 @@ pluginManagement {
     }
 }
 
+plugins {
+    // Downloads the JDK 17 the tests run on when the machine does not have one.
+    id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
+}
+
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {

@@ -14,7 +14,7 @@ android {
     defaultConfig {
         applicationId = "com.halil.ozel.sample"
         minSdk = 23
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 1
         versionName = "1.0.0"
     }
@@ -54,7 +54,6 @@ dependencies {
     implementation(libs.compose.foundation)
     implementation(libs.tv.material)
     implementation(libs.activity.compose)
-    implementation(libs.tv.material)
     debugImplementation(libs.compose.ui.test.manifest)
     testImplementation(libs.junit)
     testImplementation(libs.androidx.test.ext)
