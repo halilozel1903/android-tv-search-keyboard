@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+
+- `layouts` chooses which layouts the switcher offers, and in which order.
+- Enter on a hardware keyboard searches when it is pressed right after typing.
+
+### Changed
+
+- Lower requirements: `compileSdk` 35, Android Gradle Plugin 8.6, and Kotlin 2.1. Version 1.1.0 needed `compileSdk` 37 and AGP 9.1.
+- `suggestions` is composed in the caller's theme. It used to get the library's own `MaterialTheme`, so check text styles if you relied on that.
+- The unused `tv-foundation` dependency is gone.
+
+### Fixed
+
+- Apps without a Compose BOM can resolve the library. In 1.1.0 they failed with `Could not find androidx.compose.foundation:foundation:.`.
+- Focus moves to the first key when the clear button in the query field disappears. It used to be lost.
+- The shift, space, and delete row stays visible when the keyboard sits under a top bar. Keys now shrink to 36dp instead of pushing it off screen.
+- Hardware Enter no longer types the focused key after typed text.
+- Letters keep their left-to-right order in RTL languages.
+- The layout, shift, and symbols page survive activity recreation.
+- Initial focus no longer depends on the first layout pass finishing in time.
+
 ## 1.1.0
 
 ### Added
