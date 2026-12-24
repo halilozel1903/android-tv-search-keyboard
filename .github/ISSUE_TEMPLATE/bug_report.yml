@@ -24,7 +24,7 @@ body:
     id: versions
     attributes:
       label: Versions
-      description: Library version, Compose BOM, and the device or emulator system image.
-      placeholder: android-tv-search-keyboard 1.0.0, Compose BOM 2026.09.00, Android TV API 36
+      description: Library version, Compose BOM if you use one, and the device or emulator system image.
+      placeholder: android-tv-search-keyboard 1.2.0, Compose BOM 2026.09.00, Android TV API 36
     validations:
       required: true
