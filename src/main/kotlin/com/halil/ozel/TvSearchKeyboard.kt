@@ -25,20 +25,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
@@ -46,12 +50,14 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Border
@@ -71,10 +77,14 @@ private val SectionGap = 8.dp
 private val FocusedScale = 1.1f
 private val PressedScale = 1.02f
 
+/** Shortest key that still fits its glyph. */
+private val MinKeyHeight = 36.dp
+
 /**
  * Sizes the key grid for the height that is left after the query field, layout switcher, and
- * the action row. Keys stay inside 52–64dp. The gap shrinks only when a short window would
- * otherwise push a key under 52dp.
+ * the action row. Keys stay inside 52–64dp on a full-height screen. In a shorter window, such as
+ * under a top navigation bar, the gap shrinks first and then the keys, down to [MinKeyHeight], so
+ * the action row stays on screen.
  */
 internal fun keyboardMetrics(
     columnHeight: Dp,
@@ -94,7 +104,7 @@ internal fun keyboardMetrics(
     }
     val gap = 4.dp
     val gaps = gap * (glyphRows - 1).coerceAtLeast(0)
-    val key = if (bands == 0) 52.dp else ((available - gaps) / bands).coerceAtLeast(48.dp)
+    val key = if (bands == 0) 52.dp else ((available - gaps) / bands).coerceAtLeast(MinKeyHeight)
     return KeyboardMetrics(keyHeight = key.coerceAtMost(64.dp), rowGap = gap)
 }
 
@@ -114,6 +124,46 @@ private class QueryBuffer(initial: String) {
     }
 }
 
+/**
+ * Tells a hardware Enter that follows typed text, which submits the search, from an Enter that
+ * presses the focused key. Some remotes send Enter for their OK button, so moving focus with the
+ * D-pad hands Enter back to the keys.
+ */
+private class HardwareTyping {
+    private var typing = false
+    private var submitted = false
+
+    fun onTyped() {
+        typing = true
+    }
+
+    /** Returns true when the event belongs to a submit and must not reach the focused key. */
+    fun onEnter(event: KeyEvent, submit: () -> Unit): Boolean {
+        if (event.type == KeyEventType.KeyUp) return submitted.also { submitted = false }
+        if (submitted) return true
+        if (!typing) return false
+        typing = false
+        submitted = true
+        submit()
+        return true
+    }
+
+    fun onOtherKey(key: Key) {
+        if (key in FocusKeys) typing = false
+    }
+
+    private companion object {
+        val FocusKeys = setOf(
+            Key.DirectionUp,
+            Key.DirectionDown,
+            Key.DirectionLeft,
+            Key.DirectionRight,
+            Key.DirectionCenter,
+            Key.Tab,
+        )
+    }
+}
+
 internal data class KeyboardMetrics(
     val keyHeight: Dp,
     val rowGap: Dp,
@@ -130,10 +180,16 @@ internal data class KeyboardMetrics(
  * composable does not handle the system Back key.
  *
  * Text typed on a hardware keyboard, or on the number pad of a remote, goes into the query as
- * well, and Backspace deletes. Turn this off with [acceptHardwareKeyboard].
+ * well. Backspace deletes, and Enter right after typing searches. Turn this off with
+ * [acceptHardwareKeyboard].
  *
  * Pass [onVoiceSearch] to show a voice button. The library does not record or transcribe speech.
- * Pass [suggestions] to place a results column to the right of the keys.
+ * Pass [suggestions] to place a results column to the right of the keys. It is composed in the
+ * caller's own theme.
+ *
+ * The keyboard fills the space it is given and draws no background, so place it on a dark surface
+ * or pass [colors] that suit yours. The chosen layout, shift, and the symbols page survive
+ * activity recreation.
  *
  * @param query Current query text.
  * @param onQueryChange Called when a key, delete, clear, or space changes the query.
@@ -158,8 +214,10 @@ internal data class KeyboardMetrics(
  * @param colors Key, field, and accent colors. Defaults suit a dark television UI.
  * @param shapes Corner shapes for keys, the field, and the search key.
  * @param requestInitialFocus When true, focus starts on the first letter key.
- * @param acceptHardwareKeyboard When true, printable keys and Backspace from a physical keyboard
- * or remote edit the query while focus is inside the keyboard.
+ * @param acceptHardwareKeyboard When true, printable keys, Backspace, and Enter from a physical
+ * keyboard or remote act on the query while focus is inside the keyboard.
+ * @param layouts Layouts offered by the switcher, in order. The switcher is hidden when fewer than
+ * two are given.
  */
 @Composable
 public fun TvSearchKeyboard(
@@ -186,11 +244,12 @@ public fun TvSearchKeyboard(
     shapes: TvSearchKeyboardShapes = TvSearchKeyboardDefaults.shapes(),
     requestInitialFocus: Boolean = true,
     acceptHardwareKeyboard: Boolean = true,
+    layouts: List<TvSearchKeyboardLayout> = TvSearchKeyboardLayout.entries,
 ) {
-    var currentLayout by remember { mutableStateOf(layout) }
-    var shifted by remember { mutableStateOf(false) }
-    var showSymbols by remember { mutableStateOf(false) }
-    LaunchedEffect(layout) { currentLayout = layout }
+    var currentLayout by rememberSaveable(layout) { mutableStateOf(layout) }
+    var shifted by rememberSaveable { mutableStateOf(false) }
+    var showSymbols by rememberSaveable { mutableStateOf(false) }
+    val showLayouts = showLayoutSelector && layouts.size > 1
     val letterRows = rowsFor(currentLayout)
     val keyRows = if (showSymbols) symbolRowsFor(letterRows.columns) else letterRows
     val firstKey = remember { FocusRequester() }
@@ -200,133 +259,142 @@ public fun TvSearchKeyboard(
     // [query] that may be one keystroke behind.
     val buffer = remember { QueryBuffer(query) }
     SideEffect { buffer.sync(query) }
+    var clearHasFocus by remember { mutableStateOf(false) }
     val edit: ((String) -> String) -> Unit = { transform ->
         val next = transform(buffer.text)
         if (next != buffer.text) {
             buffer.text = next
+            // The clear button leaves with the last character. Without a new home, focus would
+            // drop out of the window and the next D-pad press would do nothing useful.
+            if (next.isEmpty() && clearHasFocus) firstKey.requestFocus()
             onQueryChange(next)
         }
     }
+    val hardwareTyping = remember { HardwareTyping() }
 
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            surface = Color(0xFF0F0F0F),
-            onSurface = colors.keyContent,
-            inverseSurface = colors.keyFocusedContainer,
-            inverseOnSurface = colors.keyFocusedContent,
-            border = colors.actionBorder,
-        ),
-    ) {
-        Row(
-            modifier = modifier
-                .fillMaxSize()
-                .onPreviewKeyEvent { event ->
-                    if (!acceptHardwareKeyboard || event.type != KeyEventType.KeyDown) {
+    Row(
+        modifier = modifier
+            .fillMaxSize()
+            .onPreviewKeyEvent { event ->
+                if (!acceptHardwareKeyboard) return@onPreviewKeyEvent false
+                if (event.key == Key.Enter || event.key == Key.NumPadEnter) {
+                    return@onPreviewKeyEvent hardwareTyping.onEnter(event) { onSearch(buffer.text) }
+                }
+                if (event.type != KeyEventType.KeyDown || event.isCtrlPressed || event.isMetaPressed) {
+                    return@onPreviewKeyEvent false
+                }
+                val codePoint = event.utf16CodePoint
+                when {
+                    event.key == Key.Backspace -> edit(::deleteLastCodePoint)
+                    appendTyped("", codePoint) != null || Character.isSpaceChar(codePoint) ->
+                        edit { appendTyped(it, codePoint) ?: it }
+
+                    else -> {
+                        hardwareTyping.onOtherKey(event.key)
                         return@onPreviewKeyEvent false
                     }
-                    if (event.isCtrlPressed || event.isMetaPressed) return@onPreviewKeyEvent false
-                    if (event.key == Key.Backspace) {
-                        edit(::deleteLastCodePoint)
-                        return@onPreviewKeyEvent true
-                    }
-                    val codePoint = event.utf16CodePoint
-                    if (appendTyped("", codePoint) == null) return@onPreviewKeyEvent false
-                    edit { appendTyped(it, codePoint) ?: it }
-                    true
-                },
+                }
+                hardwareTyping.onTyped()
+                true
+            },
+    ) {
+        // Only the keys use the library theme. Suggestions belong to the caller and keep theirs.
+        MaterialTheme(
+            colorScheme = darkColorScheme(
+                surface = Color(0xFF0F0F0F),
+                onSurface = colors.keyContent,
+                inverseSurface = colors.keyFocusedContainer,
+                inverseOnSurface = colors.keyFocusedContent,
+                border = colors.actionBorder,
+            ),
         ) {
-            Column(
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight(),
             ) {
-                BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val metrics = keyboardMetrics(
-                        columnHeight = maxHeight,
-                        glyphRows = letterRows.rows.size,
-                        showLayouts = showLayoutSelector,
+                val metrics = keyboardMetrics(
+                    columnHeight = maxHeight,
+                    glyphRows = letterRows.rows.size,
+                    showLayouts = showLayouts,
+                )
+                Column(Modifier.fillMaxSize()) {
+                    QueryRow(
+                        query = query,
+                        placeholder = placeholder,
+                        onClear = { edit { "" } },
+                        onClearFocusChanged = { clearHasFocus = it },
+                        onSearch = { onSearch(buffer.text) },
+                        onVoiceSearch = onVoiceSearch,
+                        voiceSearchLabel = voiceSearchLabel,
+                        searchLabel = searchLabel,
+                        clearLabel = clearLabel,
+                        colors = colors,
+                        shapes = shapes,
                     )
-                    Column(Modifier.fillMaxSize()) {
-                        QueryRow(
-                            query = query,
-                            placeholder = placeholder,
-                            onClear = { edit { "" } },
-                            onSearch = { onSearch(buffer.text) },
-                            onVoiceSearch = onVoiceSearch,
-                            voiceSearchLabel = voiceSearchLabel,
-                            searchLabel = searchLabel,
-                            clearLabel = clearLabel,
+                    Spacer(Modifier.height(SectionGap))
+                    if (showLayouts) {
+                        LayoutSelector(
+                            layouts = layouts,
+                            current = currentLayout,
+                            labels = layoutLabels,
                             colors = colors,
                             shapes = shapes,
-                        )
-                        Spacer(Modifier.height(SectionGap))
-                        if (showLayoutSelector) {
-                            LayoutSelector(
-                                current = currentLayout,
-                                labels = layoutLabels,
-                                colors = colors,
-                                shapes = shapes,
-                                onSelect = { next ->
-                                    currentLayout = next
-                                    showSymbols = false
-                                    onLayoutChange?.invoke(next)
-                                },
-                            )
-                            Spacer(Modifier.height(SectionGap))
-                        }
-                        GlyphGrid(
-                            keyRows = keyRows,
-                            // The symbol page has fewer rows. Keeping the letter height stops the
-                            // action row from jumping when the viewer toggles between pages.
-                            height = metrics.gridHeight(letterRows.rows.size),
-                            shifted = shifted && !showSymbols,
-                            metrics = metrics,
-                            firstKey = firstKey,
-                            colors = colors,
-                            shapes = shapes,
-                            onGlyph = { glyph ->
-                                val text = glyph.rendered(shifted && !showSymbols)
-                                edit { it + text }
+                            onSelect = { next ->
+                                currentLayout = next
+                                showSymbols = false
+                                onLayoutChange?.invoke(next)
                             },
                         )
                         Spacer(Modifier.height(SectionGap))
-                        ActionRow(
-                            height = metrics.keyHeight,
-                            shifted = shifted,
-                            onShift = { shifted = !shifted },
-                            showSymbols = showSymbols,
-                            onToggleSymbols = { showSymbols = !showSymbols },
-                            onSpace = { edit(::appendSpace) },
-                            onDelete = { edit(::deleteLastCodePoint) },
-                            onClear = { edit { "" } },
-                            shiftLabel = shiftLabel,
-                            symbolsLabel = symbolsLabel,
-                            lettersLabel = lettersLabel,
-                            spaceLabel = spaceLabel,
-                            deleteLabel = deleteLabel,
-                            clearLabel = clearLabel,
-                            colors = colors,
-                            shapes = shapes,
-                        )
                     }
-                }
-            }
-            if (suggestions != null) {
-                Spacer(Modifier.width(32.dp))
-                Box(
-                    modifier = Modifier
-                        .weight(1.22f)
-                        .fillMaxHeight(),
-                ) {
-                    suggestions()
+                    GlyphGrid(
+                        keyRows = keyRows,
+                        // The symbol page has fewer rows. Keeping the letter height stops the
+                        // action row from jumping when the viewer toggles between pages.
+                        height = metrics.gridHeight(letterRows.rows.size),
+                        shifted = shifted && !showSymbols,
+                        metrics = metrics,
+                        firstKey = firstKey,
+                        requestInitialFocus = requestInitialFocus,
+                        colors = colors,
+                        shapes = shapes,
+                        onGlyph = { glyph ->
+                            val text = glyph.rendered(shifted && !showSymbols)
+                            edit { it + text }
+                        },
+                    )
+                    Spacer(Modifier.height(SectionGap))
+                    ActionRow(
+                        height = metrics.keyHeight,
+                        shifted = shifted,
+                        onShift = { shifted = !shifted },
+                        showSymbols = showSymbols,
+                        onToggleSymbols = { showSymbols = !showSymbols },
+                        onSpace = { edit(::appendSpace) },
+                        onDelete = { edit(::deleteLastCodePoint) },
+                        onClear = { edit { "" } },
+                        shiftLabel = shiftLabel,
+                        symbolsLabel = symbolsLabel,
+                        lettersLabel = lettersLabel,
+                        spaceLabel = spaceLabel,
+                        deleteLabel = deleteLabel,
+                        clearLabel = clearLabel,
+                        colors = colors,
+                        shapes = shapes,
+                    )
                 }
             }
         }
-    }
-
-    if (requestInitialFocus) {
-        LaunchedEffect(Unit) {
-            firstKey.requestFocus()
+        if (suggestions != null) {
+            Spacer(Modifier.width(32.dp))
+            Box(
+                modifier = Modifier
+                    .weight(1.22f)
+                    .fillMaxHeight(),
+            ) {
+                suggestions()
+            }
         }
     }
 }
@@ -336,6 +404,7 @@ private fun QueryRow(
     query: String,
     placeholder: String,
     onClear: () -> Unit,
+    onClearFocusChanged: (Boolean) -> Unit,
     onSearch: () -> Unit,
     onVoiceSearch: (() -> Unit)?,
     voiceSearchLabel: String,
@@ -402,7 +471,9 @@ private fun QueryRow(
                         icon = KeyboardIcons.Close,
                         contentDescription = clearLabel,
                         onClick = onClear,
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier
+                            .onFocusChanged { onClearFocusChanged(it.hasFocus) }
+                            .size(36.dp),
                         containerColor = colors.keyContainer,
                         contentColor = colors.fieldContent,
                         colors = colors,
@@ -495,6 +566,7 @@ private fun Caret(color: Color) {
 
 @Composable
 private fun LayoutSelector(
+    layouts: List<TvSearchKeyboardLayout>,
     current: TvSearchKeyboardLayout,
     labels: TvSearchKeyboardLayoutLabels,
     colors: TvSearchKeyboardColors,
@@ -509,7 +581,7 @@ private fun LayoutSelector(
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        TvSearchKeyboardLayout.entries.forEach { option ->
+        layouts.forEach { option ->
             val selected = option == current
             Surface(
                 selected = selected,
@@ -582,40 +654,49 @@ private fun GlyphGrid(
     shifted: Boolean,
     metrics: KeyboardMetrics,
     firstKey: FocusRequester,
+    requestInitialFocus: Boolean,
     colors: TvSearchKeyboardColors,
     shapes: TvSearchKeyboardShapes,
     onGlyph: (Glyph) -> Unit,
 ) {
-    BoxWithConstraints(
-        Modifier
-            .fillMaxWidth()
-            .height(height),
-    ) {
-        val gap = 8.dp
-        val keyWidth = (maxWidth - gap * (keyRows.columns - 1)) / keyRows.columns
-        Column(verticalArrangement = Arrangement.spacedBy(metrics.rowGap)) {
-            keyRows.rows.forEachIndexed { rowIndex, row ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
-                ) {
-                    row.forEachIndexed { columnIndex, glyph ->
-                        val focusModifier = if (rowIndex == 0 && columnIndex == 0) {
-                            Modifier.focusRequester(firstKey)
-                        } else {
-                            Modifier
+    // Every layout is written left to right, also when the app runs in an RTL language.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        BoxWithConstraints(
+            Modifier
+                .fillMaxWidth()
+                .height(height),
+        ) {
+            val gap = 8.dp
+            val keyWidth = (maxWidth - gap * (keyRows.columns - 1)) / keyRows.columns
+            Column(verticalArrangement = Arrangement.spacedBy(metrics.rowGap)) {
+                keyRows.rows.forEachIndexed { rowIndex, row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
+                    ) {
+                        row.forEachIndexed { columnIndex, glyph ->
+                            val focusModifier = if (rowIndex == 0 && columnIndex == 0) {
+                                Modifier.focusRequester(firstKey)
+                            } else {
+                                Modifier
+                            }
+                            LetterKey(
+                                label = glyph.rendered(shifted),
+                                onClick = { onGlyph(glyph) },
+                                modifier = focusModifier
+                                    .width(keyWidth)
+                                    .height(metrics.keyHeight),
+                                colors = colors,
+                                shapes = shapes,
+                            )
                         }
-                        LetterKey(
-                            label = glyph.rendered(shifted),
-                            onClick = { onGlyph(glyph) },
-                            modifier = focusModifier
-                                .width(keyWidth)
-                                .height(metrics.keyHeight),
-                            colors = colors,
-                            shapes = shapes,
-                        )
                     }
                 }
+            }
+            // Runs in here because BoxWithConstraints composes the keys during layout. An effect
+            // further up can fire before the first key exists.
+            if (requestInitialFocus) {
+                LaunchedEffect(Unit) { firstKey.requestFocus() }
             }
         }
     }
@@ -870,6 +951,7 @@ private fun ActionKeyContent(label: String, icon: ImageVector?) {
                 fontWeight = FontWeight.Medium,
                 fontFamily = FontFamily.SansSerif,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

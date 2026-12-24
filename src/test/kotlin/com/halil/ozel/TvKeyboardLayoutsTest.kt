@@ -58,6 +58,14 @@ class TvKeyboardLayoutsTest {
     }
 
     @Test
+    fun keysShrinkBeforeTheActionRowLeavesAShortWindow() {
+        val metrics = keyboardMetrics(columnHeight = 392.dp, glyphRows = 6, showLayouts = true)
+        assertEquals(36.dp, metrics.keyHeight)
+        val used = 60.dp + 8.dp + 36.dp + 8.dp + metrics.gridHeight(6) + 8.dp + metrics.keyHeight
+        assertTrue("uses $used", used <= 392.dp)
+    }
+
+    @Test
     fun symbolPageWrapsToTheLetterColumns() {
         val sixColumns = symbolRowsFor(6)
         assertEquals(6, sixColumns.columns)
